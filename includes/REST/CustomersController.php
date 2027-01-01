@@ -2,7 +2,7 @@
 
 namespace PluginizeLab\DokanCustomers\REST;
 
-use WC_Customer;
+use WC_Order;
 use WeDevs\Dokan\Abstracts\DokanRESTController;
 use WeDevs\Dokan\Utilities\OrderUtil;
 use WP_Error;
@@ -220,14 +220,45 @@ class CustomersController extends DokanRESTController {
             $where_params[] = $customer_id;
         }
 
+        $is_hpos_enabled = class_exists( OrderUtil::class ) && OrderUtil::is_hpos_enabled();
+
         if ( '' !== $search ) {
-            $like           = '%' . $wpdb->esc_like( $search ) . '%';
-            $extra_where   .= ' AND ( u.display_name LIKE %s OR u.user_email LIKE %s )';
-            $where_params[] = $like;
-            $where_params[] = $like;
+            $like = '%' . $wpdb->esc_like( $search ) . '%';
+
+            if ( $this->is_customer_info_hidden() ) {
+                // A display name can be an email address, which is not shown either.
+                $extra_where   .= " AND u.display_name LIKE %s AND u.display_name NOT LIKE '%%@%%'";
+                $where_params[] = $like;
+            } else {
+                // Emails are matched on the customer's orders with this vendor, where the shown email comes from.
+                if ( $is_hpos_enabled ) {
+                    $email_orders = 'SELECT so.customer_id
+                        FROM ' . OrderUtil::get_order_table_name() . " AS so
+                        INNER JOIN {$dokan_orders_table} AS sdo
+                            ON sdo.order_id = so.id
+                        WHERE so.billing_email LIKE %s";
+                } else {
+                    $email_orders = "SELECT CAST( scu.meta_value AS UNSIGNED )
+                        FROM {$wpdb->postmeta} AS sbe
+                        INNER JOIN {$dokan_orders_table} AS sdo
+                            ON sdo.order_id = sbe.post_id
+                        INNER JOIN {$wpdb->postmeta} AS scu
+                            ON scu.post_id = sbe.post_id
+                            AND scu.meta_key = '_customer_user'
+                        WHERE sbe.meta_key = '_billing_email'
+                            AND sbe.meta_value LIKE %s";
+                }
+
+                $extra_where .= " AND ( u.display_name LIKE %s OR u.ID IN (
+                    {$email_orders}
+                        AND sdo.seller_id = %d
+                        AND sdo.order_status IN ( %s, %s, %s )
+                ) )";
+                array_push( $where_params, $like, $like, $vendor_id, ...self::COUNTED_STATUSES );
+            }
         }
 
-        if ( class_exists( OrderUtil::class ) && OrderUtil::is_hpos_enabled() ) {
+        if ( $is_hpos_enabled ) {
             $orders_table = OrderUtil::get_order_table_name();
 
             $from_and_where = "
@@ -307,12 +338,12 @@ class CustomersController extends DokanRESTController {
                 u.ID AS customer_id,
                 u.display_name,
                 u.user_login,
-                u.user_email,
                 u.user_registered,
                 COUNT( DISTINCT do.order_id ) AS orders_count,
+                MAX( do.order_id ) AS latest_order_id,
                 {$select_total_spent} AS total_spent
             {$from_and_where}
-            GROUP BY u.ID, u.display_name, u.user_login, u.user_email, u.user_registered
+            GROUP BY u.ID, u.display_name, u.user_login, u.user_registered
             ORDER BY {$order_sql}
             LIMIT %d OFFSET %d",
             $query_params
@@ -336,11 +367,25 @@ class CustomersController extends DokanRESTController {
      */
     public function prepare_item_for_response( $item, $request ) {
         $customer_id = absint( $item->customer_id );
-        $customer    = new WC_Customer( $customer_id );
+        $name        = ! empty( $item->display_name ) ? (string) $item->display_name : (string) $item->user_login;
+        $email       = '';
+        $phone       = '';
+        $address     = [];
 
-        $name = ! empty( $item->display_name ) ? (string) $item->display_name : (string) $item->user_login;
+        if ( ! $this->is_customer_info_hidden() ) {
+            // Show what the customer gave this vendor: the billing details of their latest order here.
+            $order = wc_get_order( absint( $item->latest_order_id ?? 0 ) );
 
-        $address = $customer->get_billing();
+            if ( $order instanceof WC_Order ) {
+                $email   = (string) $order->get_billing_email();
+                $phone   = (string) $order->get_billing_phone();
+                $address = $order->get_address( 'billing' );
+            }
+        } elseif ( false !== strpos( $name, '@' ) ) {
+            /* translators: %d: customer ID. */
+            $name = sprintf( __( 'Customer #%d', 'dokan-customers' ), $customer_id );
+        }
+
         unset(
             $address['first_name'],
             $address['last_name'],
@@ -351,7 +396,7 @@ class CustomersController extends DokanRESTController {
         );
 
         $formatted_address = '';
-        if ( function_exists( 'WC' ) && isset( WC()->countries ) ) {
+        if ( array_filter( $address ) && function_exists( 'WC' ) && isset( WC()->countries ) ) {
             $formatted_address = WC()->countries->get_formatted_address( $address, ', ' );
             $formatted_address = wp_strip_all_tags( html_entity_decode( (string) $formatted_address, ENT_QUOTES, get_bloginfo( 'charset' ) ) );
         }
@@ -362,8 +407,8 @@ class CustomersController extends DokanRESTController {
         $data = [
             'id'                    => $customer_id,
             'name'                  => $name,
-            'email'                 => (string) $item->user_email,
-            'phone'                 => (string) $customer->get_billing_phone(),
+            'email'                 => $email,
+            'phone'                 => $phone,
             'orders_count'          => (int) $item->orders_count,
             'total_spent'           => $total_spent,
             'total_spent_formatted' => $total_spent_formatted,
@@ -377,6 +422,17 @@ class CustomersController extends DokanRESTController {
         $response = rest_ensure_response( $data );
 
         return $response;
+    }
+
+    /**
+     * Whether Dokan's "Hide Customer Info" setting keeps customer contact details from vendors.
+     *
+     * Like Dokan's order export, only an explicit "off" shows them.
+     *
+     * @return bool
+     */
+    protected function is_customer_info_hidden() {
+        return 'off' !== dokan_get_option( 'hide_customer_info', 'dokan_selling', 'off' );
     }
 
     /**
@@ -464,13 +520,13 @@ class CustomersController extends DokanRESTController {
                     'readonly'    => true,
                 ],
                 'email'           => [
-                    'description' => __( 'Customer email address.', 'dokan-customers' ),
+                    'description' => __( 'Billing email of the latest order with the current vendor. Empty when Dokan hides customer info.', 'dokan-customers' ),
                     'type'        => 'string',
                     'context'     => [ 'view' ],
                     'readonly'    => true,
                 ],
                 'phone'           => [
-                    'description' => __( 'Customer billing phone.', 'dokan-customers' ),
+                    'description' => __( 'Billing phone of the latest order with the current vendor. Empty when Dokan hides customer info.', 'dokan-customers' ),
                     'type'        => 'string',
                     'context'     => [ 'view' ],
                     'readonly'    => true,
@@ -500,7 +556,7 @@ class CustomersController extends DokanRESTController {
                     'readonly'    => true,
                 ],
                 'billing_address' => [
-                    'description' => __( 'Formatted one-line billing address.', 'dokan-customers' ),
+                    'description' => __( 'Formatted one-line billing address of the latest order with the current vendor. Empty when Dokan hides customer info.', 'dokan-customers' ),
                     'type'        => 'string',
                     'context'     => [ 'view' ],
                     'readonly'    => true,
