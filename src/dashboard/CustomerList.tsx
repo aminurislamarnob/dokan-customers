@@ -71,8 +71,24 @@ function renderBreakableEmail( email: string ) {
     );
 }
 
+/**
+ * Keep spreadsheet apps from reading text as a formula. Plain phone numbers
+ * such as "+880 1700-000000" stay as they are.
+ */
+function neutralizeFormula( value: string ): string {
+    if ( /^\+?[\d\s().-]+$/.test( value ) ) {
+        return value;
+    }
+    return /^\s*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20]/.test( value )
+        ? `'${ value }`
+        : value;
+}
+
 function escapeCsvCell( value: string | number ): string {
-    const str = String( value ?? '' );
+    const str =
+        typeof value === 'string'
+            ? neutralizeFormula( value )
+            : String( value ?? '' );
     if ( /[",\n\r]/.test( str ) ) {
         return `"${ str.replace( /"/g, '""' ) }"`;
     }
