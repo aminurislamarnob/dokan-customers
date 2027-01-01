@@ -2,8 +2,8 @@
 Contributors: aminurislam01
 Tags: dokan, multi vendor, dokan customer, woocommerce, dokan multi vendor
 Requires at least: 5.0.0
-Tested up to: 7.1
-Stable tag: 2.0.1
+Tested up to: 7.2
+Stable tag: 2.0.2
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -31,6 +31,13 @@ Installing this plugin is very easy just like any other WordPress plugin. Please
 4. Export all customers, or only the current search results, to a CSV file.
 
 == Changelog ==
+
+= 2.0.2 =
+* **Security:** This release includes security fixes. Updating is recommended for all marketplaces.
+* **Changed:** A customer's email, phone and billing address now come from their latest order with the vendor, and search matches the emails on the customer's orders with that vendor.
+* **Fixed:** The Customers page follows Dokan's "Hide Customer Info" setting. When it is on, contact details stay blank and search goes by name only.
+* **Fixed:** The CSV export keeps text that looks like a spreadsheet formula as plain text.
+* **Changed:** Tested up to WordPress 7.2.
 
 = 2.0.1 =
 * **Fixed:** On screens narrower than about 1500px the Customers table was wider than its card, so the Actions column covered the Billing Address and emails wrapped mid-word. Columns now shrink to fit, text wraps between words, and long emails break after the "@".
